@@ -5,7 +5,7 @@
  * current build. Versioned DMGs may still exist on disk for archives; do not link them
  * from the site or mail.
  */
-export const APP_VERSION = '0.8.95';
+export const APP_VERSION = '0.8.98';
 
 /**
  * Stable file on disk is always `/downloads/NotchOS.dmg`.

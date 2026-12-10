@@ -1,5 +1,5 @@
 {
-  "version": "0.8.95",
+  "version": "0.8.98",
   "url": "https://notch.sagartiwari.net/downloads/NotchOS.dmg",
-  "notes": "Shortcut cards, glass, and the hover fix through 0.8.95."
+  "notes": "Tray/AI focus fix, lock-screen player close button, Direct routing for WhatsApp and call apps, and accurate per-app CPU percentages through 0.8.98."
 }
