@@ -69,6 +69,9 @@ export async function sendTemplate(
     port: mail.smtp.port,
     secure: mail.smtp.secure,
     auth: { user: mail.smtp.user, pass: mail.smtp.pass },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
   });
   const info = await transport.sendMail({
     from: mail.from,

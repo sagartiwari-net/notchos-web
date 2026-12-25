@@ -154,6 +154,35 @@
   will-change: transform, opacity;
 }
 
+/* The open island is one path (controller.contourPath). While it is drawn, the pieces rest. */
+.notch__contour {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+  visibility: hidden;
+}
+.notch[data-contour-on] .notch__contour {
+  visibility: visible;
+}
+.notch[data-contour-on] .notch__lip,
+.notch[data-contour-on] .notch__gloss {
+  visibility: hidden !important;
+}
+.notch__contour-stroke {
+  fill: #fff;
+  stroke: #fff;
+  stroke-width: 1.6px;
+  opacity: 0.2;
+}
+.notch__contour-open {
+  fill: var(--n-lip-open);
+}
+.notch__contour-closed {
+  fill: var(--n-lip-closed);
+}
+
 /* Soft ambient shadow under the open island (web only: the app panel has no shadow, but on a
    drawn wallpaper the glass needs to lift off the background). A gradient, not a blur filter. */
 .notch__shadow {
@@ -254,6 +283,20 @@
   opacity: 0;
   visibility: hidden;
   color: rgb(255 255 255 / 0.9);
+}
+/* GlanceChrome.EarBubble: a black plate of its own beside the camera, radius 10, hairline. */
+.wchip::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: -1;
+  width: calc(var(--ear-w, 60px) - 4px);
+  height: 20px;
+  margin: -10px 0 0 calc(var(--ear-w, 60px) / -2 + 2px);
+  border-radius: 10px;
+  background: #000;
+  box-shadow: 0 0 0 0.8px rgb(255 255 255 / 0.14);
 }
 .wchip .icon {
   flex: none;
@@ -517,8 +560,9 @@
 /* Settings and pin, top right. */
 .notch__tools {
   position: absolute;
-  right: 14px;
-  top: 21px;
+  /* On the tab row, clear of the long arc in the island's top corner (SurfaceRoot topBand). */
+  right: 22px;
+  top: calc(var(--tab-top) + 2px);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -549,10 +593,10 @@
   will-change: transform;
 }
 
+/* Phone: the tab row fills the island, and the band beside the camera is menu bar now, so
+   there is no room for these two. */
 .notch[data-mode='compact'] .notch__tools {
-  right: 10px;
-  top: 5px;
-  gap: 0;
+  display: none;
 }
 .notch[data-mode='compact'] .notch__grip {
   right: 22px;

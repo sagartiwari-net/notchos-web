@@ -1,0 +1,330 @@
+---
+/**
+ * Keyboard shortcuts, as the app registers them today:
+ *   Lumen/Sources/ChordHub.swift     Control-Option-Space, Escape while something is open
+ *   Lumen/Sources/ShelfFloat.swift   PopTool: Control-Option plus a letter opens a desktop card
+ *   Lumen/Sources/ScreenShell.swift  Command-A and Delete in the Tray
+ * Keep this list in step with those files.
+ *
+ * The laptop beside the list plays the chosen shortcut: the keys go down, then the screen shows
+ * what the app does. Click a row to play it; left alone, it runs through them all.
+ * Behaviour is in the script at the bottom. State lives on [data-kdemo]:
+ *   data-view="none | island | card"   data-face="home | tray"   data-sel="none | all | gone"
+ */
+import Icon from './Icon.astro';
+import Plate from './notch/Plate.astro';
+import type { IconName } from '../lib/icons';
+
+type View = { view: 'none' | 'island' | 'card'; face?: 'home' | 'tray'; sel?: 'none' | 'all' | 'gone'; card?: string };
+type Row = {
+  id: string;
+  keys: string[];
+  say: string;
+  title: string;
+  body: string;
+  /** What the screen shows before the keys go down, and after. */
+  pre: View;
+  post: View;
+  /** One line under the laptop once it has happened. */
+  result: string;
+};
+
+const NOTCH: Row[] = [
+  {
+    id: 'toggle',
+    keys: ['⌃', '⌥', 'Space'],
+    say: 'Control Option Space',
+    title: 'Open or close the notch',
+    body: 'Works from any app. Press it again to close.',
+    pre: { view: 'none' },
+    post: { view: 'island', face: 'home' },
+    result: 'The notch opens, whatever app you are in.',
+  },
+  {
+    id: 'esc',
+    keys: ['Esc'],
+    say: 'Escape',
+    title: 'Close what is open',
+    body: 'Closes the open notch, or the tool card on the desktop.',
+    pre: { view: 'island', face: 'home' },
+    post: { view: 'none' },
+    result: 'The notch closes.',
+  },
+];
+
+const TRAY: Row[] = [
+  {
+    id: 'select-all',
+    keys: ['⌘', 'A'],
+    say: 'Command A',
+    title: 'Select everything in the Tray',
+    body: 'With the Tray open in the notch.',
+    pre: { view: 'island', face: 'tray', sel: 'none' },
+    post: { view: 'island', face: 'tray', sel: 'all' },
+    result: 'Every file in the Tray is selected.',
+  },
+  {
+    id: 'delete',
+    keys: ['⌫'],
+    say: 'Delete',
+    title: 'Remove what is selected',
+    body: 'Takes the selected items out of the Tray.',
+    pre: { view: 'island', face: 'tray', sel: 'all' },
+    post: { view: 'island', face: 'tray', sel: 'gone' },
+    result: 'The selected files leave the Tray.',
+  },
+];
+
+type Tool = { id: string; letter: string; title: string; body: string; icon: IconName; tint: string; lines: [string, string][] };
+
+/** The card contents are sample data written for this page. */
+const TOOL_LIST: Tool[] = [
+  { id: 'clipboard', letter: 'V', title: 'Clipboard', body: 'What you copied, with search and pins.', icon: 'clipboard', tint: 'color-plate-sky',
+    lines: [['Meeting moved to 3:00 PM', 'Text · 2 min ago'], ['Invoice-1042.pdf', 'File · 10 min ago'], ['Thanks, sending it today.', 'Text · pinned']] },
+  { id: 'tray', letter: 'T', title: 'Tray', body: 'Files you dropped on the notch.', icon: 'tray-fill', tint: 'color-plate-orange',
+    lines: [['Brief.pdf', 'PDF · 248 KB'], ['Hero-shot.png', 'Image · 1.2 MB'], ['Budget.csv', 'Sheet · 14 KB']] },
+  { id: 'share', letter: 'D', title: 'Android Share', body: 'Send files to your phone.', icon: 'phone-arrow', tint: 'color-plate-teal',
+    lines: [['Nearby is on', 'Waiting for a phone on this Wi‑Fi'], ['PIN · 4821', 'Or scan the QR code'], ['Launch-notes.pdf', 'Ready to send']] },
+  { id: 'translate', letter: 'L', title: 'Translate', body: 'Translate a piece of text.', icon: 'translate', tint: 'color-plate-indigo',
+    lines: [['Where is the station?', 'English'], ['¿Dónde está la estación?', 'Spanish'], ['Swap languages', 'One click']] },
+  { id: 'ai', letter: 'I', title: 'AI', body: 'Summarise, fix or rewrite text.', icon: 'sparkles', tint: 'color-plate-violet',
+    lines: [['Summarise', 'A long text in a few lines'], ['Fix grammar', 'Keeps your wording'], ['Rewrite', 'Shorter, longer or friendlier']] },
+  { id: 'tasks', letter: 'K', title: 'Tasks', body: 'Your task list.', icon: 'checklist', tint: 'color-plate-mint',
+    lines: [['Pay rent', 'Friday'], ['Send the invoice', 'Today'], ['Book the dentist', 'No date']] },
+  { id: 'calendar', letter: 'E', title: 'Calendar', body: 'Today’s events and reminders.', icon: 'calendar', tint: 'color-plate-rose',
+    lines: [['Design review', '3:00 PM · has a join link'], ['Call with Maya', '5:30 PM'], ['Renew the domain', 'Reminder']] },
+  { id: 'timers', letter: 'N', title: 'Timers', body: 'Pomodoro, countdown, stopwatch.', icon: 'timer', tint: 'color-plate-amber',
+    lines: [['Pomodoro', '18:24 left'], ['Countdown', '10:00'], ['Stopwatch', '00:00']] },
+  { id: 'prompter', letter: 'P', title: 'Prompter', body: 'The teleprompter.', icon: 'prompter', tint: 'color-plate-pink',
+    lines: [['Welcome, everyone.', 'Scrolls under the camera'], ['Speed', 'Slow · Normal · Fast'], ['Follow my voice', 'Off']] },
+  { id: 'volume', letter: 'M', title: 'Volume', body: 'Volume for each app playing sound.', icon: 'waveform', tint: 'color-plate-sky',
+    lines: [['Music', '70%'], ['Safari', '40%'], ['Zoom', '100%']] },
+  { id: 'system', letter: 'S', title: 'System', body: 'CPU, memory, network, disk, battery.', icon: 'gauge', tint: 'color-plate-teal',
+    lines: [['CPU', '12%'], ['Memory', '9.4 of 16 GB'], ['Battery', '82% · charging']] },
+];
+
+const TOOLS: Row[] = TOOL_LIST.map((tool) => ({
+  id: tool.id,
+  keys: ['⌃', '⌥', tool.letter],
+  say: `Control Option ${tool.letter}`,
+  title: tool.title,
+  body: tool.body,
+  pre: { view: 'none' },
+  post: { view: 'card', card: tool.id },
+  result: `${tool.title} opens in a card on the desktop. Same keys again, or Esc, closes it.`,
+}));
+
+const TABS: IconName[] = ['house', 'tray-fill', 'grid', 'phone-arrow', 'translate', 'timer', 'prompter', 'checklist', 'calendar', 'clipboard', 'gauge', 'sparkles'];
+const TILES = [
+  { kind: 'pdf', name: 'Brief.pdf' },
+  { kind: 'image', name: 'Hero.png' },
+  { kind: 'text', name: 'Notes.txt' },
+  { kind: 'sheet', name: 'Budget.csv' },
+];
+const scene = (row: Row) => JSON.stringify({ keys: row.keys, pre: row.pre, post: row.post, result: row.result, say: row.say });
+const GROUPS = [
+  { name: 'The notch', note: '', rows: NOTCH },
+  {
+    name: 'Open one tool',
+    note: 'The tool opens in a small card on your desktop, and the notch stays as it is.',
+    rows: TOOLS,
+  },
+  { name: 'In the Tray', note: '', rows: TRAY },
+];
+---
+
+<section class="section wrap keys" id="shortcuts" aria-labelledby="keys-title">
+  <header class="section__head">
+    <p class="section__eyebrow">Keyboard</p>
+    <h2 class="section__title" id="keys-title">Every shortcut, and what it does.</h2>
+    <p class="keys__lede">
+      Pick a shortcut and watch it on the Mac. <kbd>⌃</kbd> is Control, <kbd>⌥</kbd> is Option, <kbd>⌘</kbd> is Command.
+      They work from any app while NotchOS is running.
+    </p>
+  </header>
+
+  <div class="keys__grid">
+    <div class="keys__stage">
+      <div class="kdemo" data-kdemo data-view="none" data-face="home" data-sel="none">
+        <div class="kdemo__lid">
+          <div class="kdemo__screen" aria-hidden="true">
+            <div class="mac__wall"></div>
+            <div class="kdemo__bar">
+              <i class="mac__glyph"></i><b>Desk</b><span>File</span><span>Edit</span><span>View</span>
+              <span class="kdemo__clock">9:41</span>
+            </div>
+
+            <div class="kdemo__island">
+              <svg viewBox="0 0 440 210" preserveAspectRatio="none">
+                <path d="M155 0H285V16C285 24 294 26 307 26H376C415.7 26 440 31.4 440 44V192C440 202.8 432.8 210 422 210H18C7.2 210 0 202.8 0 192V44C0 31.4 24.3 26 64 26H133C146.2 26 155 24 155 16Z"></path>
+              </svg>
+              <div class="kdemo__tabs">
+                {TABS.map((icon, index) => <span class="kdemo__tab" data-tab={index}><Icon name={icon} size={12} /></span>)}
+              </div>
+              <div class="kdemo__face" data-face-id="home">
+                <span class="kdemo__art"></span>
+                <span class="kdemo__song"><b>Open Water</b><span>Northfield · Tide Tables</span><i></i></span>
+                <span class="kdemo__date"><b>Fri 25 Dec</b><span>Design review · 3:00 PM</span></span>
+              </div>
+              <div class="kdemo__face" data-face-id="tray">
+                <div class="kdemo__tiles">
+                  {TILES.map((tile) => (
+                    <span class="kdemo__tile">
+                      <span class:list={['thumb', `thumb--${tile.kind}`]}>
+                        {tile.kind === 'pdf' && <b>PDF</b>}
+                        {tile.kind === 'sheet' && <b>CSV</b>}
+                        {tile.kind === 'text' && <span class="thumb__lines" />}
+                      </span>
+                      <span>{tile.name}</span>
+                    </span>
+                  ))}
+                </div>
+                <span class="kdemo__count" data-when="none">4 items</span>
+                <span class="kdemo__count" data-when="all">4 selected</span>
+                <span class="kdemo__count kdemo__count--empty" data-when="gone">The Tray is empty</span>
+              </div>
+            </div>
+            <div class="kdemo__housing"><i></i></div>
+
+            {
+              TOOL_LIST.map((tool) => (
+                <div class="kdemo__card" data-card-id={tool.id}>
+                  <div class="kdemo__card-head">
+                    <Plate icon={tool.icon} tint={tool.tint} size={28} active />
+                    <b>{tool.title}</b>
+                    <span class="kdemo__x"><Icon name="x" size={10} weight={2.6} /></span>
+                  </div>
+                  {tool.lines.map(([title, meta]) => (
+                    <div class="kdemo__line">
+                      <b>{title}</b>
+                      <span>{meta}</span>
+                    </div>
+                  ))}
+                </div>
+              ))
+            }
+
+            <div class="kdemo__keys" data-kdemo-keys></div>
+          </div>
+        </div>
+        <div class="macbook__base" aria-hidden="true"><i class="macbook__scoop"></i></div>
+      </div>
+      <p class="keys__result" data-kdemo-result aria-live="polite">Pick a shortcut on the right to see it here.</p>
+    </div>
+
+    <div class="keys__lists">
+      {
+        GROUPS.map((group) => (
+          <div class="keys__card">
+            <h3 class="keys__name">{group.name}</h3>
+            {group.note && <p class="keys__note">{group.note}</p>}
+            <ul class="keys__list">
+              {group.rows.map((row) => (
+                <li>
+                  <button type="button" class="keys__row" data-kdemo-row={row.id} data-scene={scene(row)} aria-pressed="false">
+                    <span class="keys__combo" role="img" aria-label={row.say}>
+                      {row.keys.map((key) => <kbd>{key}</kbd>)}
+                    </span>
+                    <span class="keys__text">
+                      <strong>{row.title}</strong>
+                      <span>{row.body}</span>
+                    </span>
+                    <span class="keys__play" aria-hidden="true"><Icon name="play" size={11} /></span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<script>
+  type View = { view: string; face?: string; sel?: string; card?: string };
+  type Scene = { keys: string[]; pre: View; post: View; result: string; say: string };
+
+  const root = document.querySelector<HTMLElement>('[data-kdemo]');
+  const keysBox = document.querySelector<HTMLElement>('[data-kdemo-keys]');
+  const result = document.querySelector<HTMLElement>('[data-kdemo-result]');
+  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-kdemo-row]'));
+
+  if (root && keysBox && result && rows.length) {
+    const cards = Array.from(root.querySelectorAll<HTMLElement>('[data-card-id]'));
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let timers: number[] = [];
+    let auto = true;
+    let visible = false;
+    let index = -1;
+
+    const later = (ms: number, fn: () => void) => {
+      timers.push(window.setTimeout(fn, ms));
+    };
+    const clear = () => {
+      for (const id of timers) window.clearTimeout(id);
+      timers = [];
+    };
+
+    const show = (view: View, instant: boolean) => {
+      root.toggleAttribute('data-instant', instant);
+      root.dataset.view = view.view;
+      if (view.face) root.dataset.face = view.face;
+      root.dataset.sel = view.sel ?? 'none';
+      for (const card of cards) card.classList.toggle('is-on', view.view === 'card' && card.dataset.cardId === view.card);
+      if (instant) {
+        // Let the jump land before transitions are allowed again.
+        void root.offsetWidth;
+        root.removeAttribute('data-instant');
+      }
+    };
+
+    const play = (at: number, byUser: boolean) => {
+      clear();
+      index = at;
+      const row = rows[at];
+      const scene = JSON.parse(row.dataset.scene ?? '{}') as Scene;
+      for (const other of rows) other.setAttribute('aria-pressed', String(other === row));
+      keysBox.replaceChildren(
+        ...scene.keys.map((key) => {
+          const cap = document.createElement('kbd');
+          cap.textContent = key;
+          return cap;
+        }),
+      );
+      keysBox.classList.remove('is-down');
+      keysBox.classList.add('is-on');
+      if (calm.matches) {
+        show(scene.post, true);
+        result.textContent = scene.result;
+        return;
+      }
+      show(scene.pre, true);
+      if (byUser) result.textContent = `Press ${scene.say}.`;
+      later(520, () => keysBox.classList.add('is-down'));
+      later(700, () => {
+        show(scene.post, false);
+        if (byUser || auto) result.textContent = scene.result;
+      });
+      later(1050, () => keysBox.classList.remove('is-down'));
+      if (auto) later(3400, () => visible && play((at + 1) % rows.length, false));
+    };
+
+    rows.forEach((row, at) => {
+      row.addEventListener('click', () => {
+        auto = false;
+        play(at, true);
+      });
+    });
+
+    // The loop only runs while the laptop is on screen.
+    new IntersectionObserver(
+      (entries) => {
+        visible = entries.some((entry) => entry.isIntersecting);
+        if (visible && auto && !calm.matches && !timers.length) play((index + 1) % rows.length, false);
+        if (!visible && auto) clear();
+      },
+      { threshold: 0.4 },
+    ).observe(root);
+  }
+</script>

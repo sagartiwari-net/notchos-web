@@ -334,7 +334,8 @@ describe('admin API', () => {
     it('reads and saves settings, keeps the SMTP password write-only', async () => {
       const initial = await call('GET', '/settings');
       expect(initial.body).toMatchObject({
-        prices: { monthly: null, lifetime: null }, trial_days: 7, transfer_limit: 2, renewal_buffer_hours: 24,
+        // Migration 003 seeds the launch prices.
+        prices: { monthly: '3.00', lifetime: '15.00' }, trial_days: 7, transfer_limit: 2, renewal_buffer_hours: 24,
         download_url: null, app_version: null, paypal_plan_id: null,
         mail: { mode: 'file', smtp_host: 'smtp.gmail.com', smtp_port: 465, smtp_secure: true, smtp_pass_set: false },
       });
@@ -372,6 +373,43 @@ describe('admin API', () => {
       expect(audit.length).toBeGreaterThanOrEqual(2);
       expect(audit[audit.length - 1].detail).toContain('trial_days: 7 → 14');
       expect(JSON.stringify(audit)).not.toContain('app-password-123');
+    });
+
+    it('adds PayPal from settings, keeps the secret write-only, and checkout follows it', async () => {
+      const base = (await call('GET', '/settings')).body;
+      expect(base.paypal).toEqual({ ready: false, source: 'none', mode: 'sandbox', client_id: null, secret_set: false, env_set: false });
+      expect((await h.get('/api/pay/config')).body).toMatchObject({ paypal_ready: false, paypal_client_id: null });
+
+      const clientId = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_client';
+      const secret = 'EfGhIjKlMnOpQrStUvWxYz0123456789-_secret-value';
+      const alone = await call('PUT', '/settings', { ...base, paypal: { client_id: clientId, mode: 'live' } });
+      expect(alone.status).toBe(400);
+      expect(alone.body.fields['paypal.secret']).toBeTruthy();
+      expect((await h.get('/api/pay/config')).body.paypal_ready).toBe(false);
+
+      const saved = await call('PUT', '/settings', { ...base, paypal: { client_id: clientId, secret, mode: 'live' } });
+      expect(saved.status).toBe(200);
+      expect(saved.body.paypal).toEqual({ ready: true, source: 'settings', mode: 'live', client_id: clientId, secret_set: true, env_set: false });
+      expect(JSON.stringify(saved.body)).not.toContain(secret);
+      const stored = await h.sql.query("SELECT value FROM settings WHERE name = 'paypal_secret'");
+      expect(stored[0].value).toMatch(/^v1\./);
+      expect(stored[0].value).not.toContain(secret);
+
+      // The public site sees it at once, without the secret, and the unpaid DEV path is closed.
+      const config = await h.get('/api/pay/config');
+      expect(config.body).toMatchObject({ paypal_ready: true, paypal_client_id: clientId, paypal_mode: 'live', dev_checkout: false });
+      expect(JSON.stringify(config.body)).not.toContain(secret);
+      const dev = await h.post('/api/pay/dev-purchase', { plan: 'lifetime', payer_email: 'buyer@example.com' });
+      expect(dev.status).toBe(400);
+
+      // Sending the page's own answer back (no secret field) keeps the stored secret.
+      const kept = await call('PUT', '/settings', { ...saved.body, paypal: { ...saved.body.paypal, mode: 'sandbox' } });
+      expect(kept.body.paypal).toMatchObject({ ready: true, mode: 'sandbox', secret_set: true });
+
+      const off = await call('PUT', '/settings', { ...saved.body, paypal: { client_id: null } });
+      expect(off.body.paypal).toMatchObject({ ready: false, source: 'none', client_id: null, secret_set: false });
+      expect(Number((await h.sql.query("SELECT COUNT(*) AS n FROM settings WHERE name = 'paypal_secret'"))[0].n)).toBe(0);
+      expect((await h.get('/api/pay/config')).body.paypal_ready).toBe(false);
     });
 
     it('pages the audit log newest first', async () => {

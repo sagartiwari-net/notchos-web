@@ -9,6 +9,10 @@ import type { AppContext } from './context.ts';
 import { closeContext, createAppContext } from './context.ts';
 import { MigrationError, migrationStatus } from './db/migrate.ts';
 import { checkConnection, onDriverWarning } from './db/pool.ts';
+import { recoverPayments } from './services/settle.ts';
+
+/** How often paid orders without a key, and keys without an email, are looked for. */
+const RECOVERY_INTERVAL_MS = 2 * 60 * 1000;
 
 class StartupError extends Error {}
 
@@ -63,13 +67,26 @@ async function main(): Promise<void> {
     );
   }
 
+  let recovery: Promise<void> | null = null;
+  const recover = (): void => {
+    if (recovery !== null) return;
+    recovery = recoverPayments(ctx, app.log)
+      .catch((err: unknown) => app.log.error({ err }, 'payment recovery run failed'))
+      .finally(() => {
+        recovery = null;
+      });
+  };
+  let recoveryTimer: NodeJS.Timeout | undefined;
+
   let stopping = false;
   const stop = (signal: string): void => {
     if (stopping) return;
     stopping = true;
     app.log.info({ signal }, 'shutting down');
+    clearInterval(recoveryTimer);
     app
       .close()
+      .then(() => recovery)
       .then(() => closeContext(ctx))
       .then(
         () => process.exit(0),
@@ -83,6 +100,8 @@ async function main(): Promise<void> {
   process.once('SIGTERM', () => stop('SIGTERM'));
 
   await app.listen({ host: config.host, port: config.port });
+  recover();
+  recoveryTimer = setInterval(recover, RECOVERY_INTERVAL_MS);
 }
 
 main().catch((err: unknown) => {

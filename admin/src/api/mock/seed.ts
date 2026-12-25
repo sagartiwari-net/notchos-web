@@ -217,6 +217,7 @@ export function buildSeed(now: number): MockDb {
       mail_from: null,
       support_email: null,
     },
+    paypal: { ready: false, source: 'none', mode: 'sandbox', client_id: null, secret_set: false, env_set: false },
   }
   const bufferMs = settings.renewal_buffer_hours * HOUR
 

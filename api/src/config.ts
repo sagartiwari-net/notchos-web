@@ -12,6 +12,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
+import { parsePayPalConfig, type PayPalConfig } from './services/paypal.ts';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -64,6 +65,8 @@ export interface Config {
    * (or the host the request itself was sent to). Unset in most tests.
    */
   siteUrl?: string;
+  /** PayPal REST credentials, or null when PAYPAL_CLIENT_ID / PAYPAL_SECRET are not both set. */
+  paypal: PayPalConfig | null;
   /** Folder with the SQL migrations; the API refuses to start when the database is behind it. */
   migrationsDir: string;
 }
@@ -256,6 +259,7 @@ export function parseConfig(values: EnvValues): Config {
     },
     migrationsDir: migrationsDir(values),
     ...siteUrlField(values),
+    paypal: parsePayPalConfig(values),
   };
   return config;
 }

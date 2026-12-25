@@ -1,6 +1,7 @@
 // Checkout helpers: prices, checkout rows, and a local DEV purchase path until PayPal credentials exist.
 
 import { randomBytes } from 'node:crypto';
+import type { Config } from '../config.ts';
 import type { Db } from '../db/pool.ts';
 import { selectOne, write } from '../db/pool.ts';
 import { lifetimePriceAfterCoupon, normalizeCouponCode, validateLifetimeCoupon } from './coupons.ts';
@@ -16,8 +17,17 @@ export async function getCheckoutPrices(db: Db): Promise<{ monthly: string; life
   };
 }
 
-export function paypalConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.PAYPAL_CLIENT_ID?.trim() && env.PAYPAL_SECRET?.trim());
+/**
+ * DEV checkout gives out a license key without payment, so it is only for this machine.
+ * NODE_ENV alone is not trusted (it defaults to development when it is missing): a public
+ * SITE_URL or a reverse proxy in front also turns it off.
+ */
+export function devCheckoutAllowed(
+  config: Pick<Config, 'nodeEnv' | 'paypal' | 'siteUrl' | 'trustProxy'>,
+): boolean {
+  if (config.nodeEnv === 'production' || config.paypal !== null || config.trustProxy) return false;
+  if (config.siteUrl === undefined) return true;
+  return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(config.siteUrl).hostname);
 }
 
 export async function quoteAmount(
@@ -40,12 +50,13 @@ export async function quoteAmount(
 export async function recordCheckout(
   db: Db,
   input: { orderId: string; plan: LicensePlan; amount: string; currency: string; couponCode: string | null },
+  now: Date,
 ): Promise<void> {
   await write(
     db,
     `INSERT INTO checkouts (paypal_order_id, plan, amount, currency, coupon_code, status, created_at)
-     VALUES (?, ?, ?, ?, ?, 'CREATED', CURRENT_TIMESTAMP)`,
-    [input.orderId, input.plan, input.amount, input.currency, input.couponCode],
+     VALUES (?, ?, ?, ?, ?, 'CREATED', ?)`,
+    [input.orderId, input.plan, input.amount, input.currency, input.couponCode, now],
   );
 }
 

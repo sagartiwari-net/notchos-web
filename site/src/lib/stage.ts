@@ -57,7 +57,7 @@ function initStage(stage: HTMLElement) {
     if (!host || !barItems.length) return;
     const box = host.getBoundingClientRect();
     const centre = box.left + host.clientLeft + host.clientWidth / 2;
-    const { left, right } = notch.reach;
+    const { left, right } = notch.barReach;
     const from = centre - left - 4;
     const to = centre + right + 4;
     for (const item of barItems) {

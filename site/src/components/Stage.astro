@@ -1,6 +1,6 @@
 ---
 /**
- * Section 9 item 3: the stage. A drawn Mac screen, a menu bar with a live clock, and the notch
+ * Section 9 item 3: the stage. A drawn MacBook (lid and the front edge of the body), a menu bar with a live clock, and the notch
  * playing through its faces on a loop. Tabs switch the face; hover and click work.
  *
  * Hooks for checks and for later phases:
@@ -64,6 +64,7 @@ const clock = menuBarClock(new Date(), 'en-GB');
   </div>
   <h2 class="sr-only" id="stage-title">Interactive preview of the NotchOS notch</h2>
 
+  <div class="macbook">
   <div class="mac">
     <div class="mac__screen">
       <div class="mac__wall" aria-hidden="true"></div>
@@ -90,6 +91,9 @@ const clock = menuBarClock(new Date(), 'en-GB');
       </div>
       <Notch id="stage-notch" interactive />
     </div>
+  </div>
+  {/* The body of the laptop, seen from the front: hinge line, deck edge, the lid scoop. */}
+  <div class="macbook__base" aria-hidden="true"><i class="macbook__scoop"></i></div>
   </div>
 
   <div class="stage__controls" data-notch-keepopen>

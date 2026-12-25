@@ -1,5 +1,5 @@
 {
-  "version": "0.8.98",
+  "version": "0.8.99",
   "url": "https://notch.sagartiwari.net/downloads/NotchOS.dmg",
-  "notes": "Tray/AI focus fix, lock-screen player close button, Direct routing for WhatsApp and call apps, and accurate per-app CPU percentages through 0.8.98."
+  "notes": "Smoother open and close with a new notch shape, one menu bar stats strip that opens Activity Monitor on the right tab, lower CPU use, and audio left alone during calls."
 }

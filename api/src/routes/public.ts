@@ -4,12 +4,14 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppContext } from '../context.ts';
 import { selectOne, write } from '../db/pool.ts';
-import { parseMailConfig } from '../emails/mail-config.ts';
+import { resolveMailConfig } from '../emails/resolve-mail.ts';
 import { sendError, sendOk, sendRateLimited } from '../http/respond.ts';
 import { lifetimePriceAfterCoupon, normalizeCouponCode, validateLifetimeCoupon } from '../services/coupons.ts';
-import { fulfilPurchase, maskEmail } from '../services/fulfil.ts';
-import { getCheckout, newDevOrderId, quoteAmount, recordCheckout } from '../services/pay.ts';
-import { capturePayPalOrder, createPayPalOrder, readPayPalConfig } from '../services/paypal.ts';
+import { fulfilPurchase, maskEmail, sendKeyEmail } from '../services/fulfil.ts';
+import { devCheckoutAllowed, newDevOrderId, quoteAmount, recordCheckout } from '../services/pay.ts';
+import { createPayPalOrder } from '../services/paypal.ts';
+import { resolvePayPal } from '../services/paypal-store.ts';
+import { settleCheckout } from '../services/settle.ts';
 import { submitSocialShare } from '../services/social-share.ts';
 import { submitTrialLead } from '../services/trial-leads.ts';
 import type { LicensePlan } from '../services/licenses.ts';
@@ -111,7 +113,8 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
     const monthlyUsd = monthly?.value && /^\d+(\.\d{1,2})?$/.test(monthly.value) ? Number(monthly.value).toFixed(2) : '3.00';
     const lifetimeUsd =
       lifetime?.value && /^\d+(\.\d{1,2})?$/.test(lifetime.value) ? Number(lifetime.value).toFixed(2) : '15.00';
-    const paypal = readPayPalConfig();
+    // Read per request: the owner can add PayPal on the admin Settings page without a restart.
+    const paypal = await resolvePayPal(ctx);
     return sendOk(reply, clock, {
       currency: 'USD',
       prices: { monthly: monthlyUsd, lifetime: lifetimeUsd },
@@ -120,7 +123,7 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
       paypal_client_id: paypal?.clientId ?? null,
       paypal_ready: paypal !== null,
       paypal_mode: paypal?.mode ?? null,
-      dev_checkout: paypal === null && process.env.NODE_ENV !== 'production',
+      dev_checkout: devCheckoutAllowed({ ...ctx.config, paypal }),
     });
   });
 
@@ -145,14 +148,14 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
       schema: { body: orderBody },
     },
     async (request, reply) => {
-      const paypal = readPayPalConfig();
+      const paypal = await resolvePayPal(ctx);
       if (!paypal) {
         return sendError(
           reply,
           clock,
           'bad_request',
           {},
-          'PayPal is not configured. Use local DEV checkout, or set PAYPAL_CLIENT_ID and PAYPAL_SECRET.',
+          'Checkout is not available yet.',
         );
       }
 
@@ -170,7 +173,7 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
         return sendError(reply, clock, 'bad_request', {}, err instanceof Error ? err.message : 'Invalid coupon.');
       }
 
-      const site = process.env.SITE_URL?.trim() || 'http://127.0.0.1:4312';
+      const site = ctx.config.siteUrl ?? 'http://127.0.0.1:4312';
       let order;
       try {
         order = await createPayPalOrder(paypal, {
@@ -191,7 +194,7 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
         amount: quote.amount,
         currency: 'USD',
         couponCode: quote.couponCode,
-      });
+      }, clock.now());
 
       return sendOk(reply, clock, {
         order_id: order.id,
@@ -214,67 +217,54 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
       },
     },
     async (request, reply) => {
-      const paypal = readPayPalConfig();
+      const paypal = await resolvePayPal(ctx);
       if (!paypal) {
         return sendError(reply, clock, 'bad_request', {}, 'PayPal is not configured.');
       }
 
-      const checkout = await getCheckout(ctx.db, request.params.orderId);
-      if (!checkout) return sendError(reply, clock, 'not_found', {}, 'Checkout not found.');
-
-      let capture;
-      try {
-        capture = await capturePayPalOrder(paypal, request.params.orderId);
-      } catch (err) {
-        request.log.error({ err }, 'paypal capture failed');
-        return sendError(reply, clock, 'bad_request', {}, 'PayPal capture failed.');
+      // Safe to call again for the same order: the site does so when an answer gets lost.
+      const orderId = request.params.orderId;
+      const outcome = await settleCheckout(ctx, orderId, request.log);
+      switch (outcome.status) {
+        case 'not_found':
+          return sendError(reply, clock, 'not_found', {}, 'Checkout not found.');
+        case 'coupon_unavailable':
+          return sendError(reply, clock, 'bad_request', { status: outcome.status }, `${outcome.message} You were not charged.`);
+        case 'not_paid':
+          return sendError(
+            reply,
+            clock,
+            'bad_request',
+            { status: outcome.status, declined: outcome.declined },
+            outcome.declined
+              ? 'PayPal declined this payment. Try another payment method.'
+              : 'The payment was not completed, so you were not charged.',
+          );
+        case 'pending':
+        case 'processing':
+        case 'review':
+          return sendOk(reply, clock, {
+            ok: false,
+            status: outcome.status,
+            order_id: orderId,
+            support_email: (await resolveMailConfig(ctx)).supportEmail,
+          });
+        case 'fulfilled': {
+          const { license, emailSent } = outcome;
+          return sendOk(reply, clock, {
+            ok: true,
+            status: outcome.status,
+            plan: license.plan,
+            amount: license.amount,
+            invoice_number: license.invoiceNumber,
+            email: maskEmail(license.email),
+            email_sent: emailSent,
+            already_fulfilled: license.alreadyFulfilled,
+            // The buyer paid and no email is on its way: this answer is how the key arrives.
+            ...(emailSent ? {} : { key: license.key, license_email: license.email }),
+          });
+        }
       }
-
-      if (Number(capture.amount).toFixed(2) !== Number(checkout.amount).toFixed(2)) {
-        return sendError(
-          reply,
-          clock,
-          'bad_request',
-          {},
-          `Captured amount ${capture.amount} does not match checkout ${checkout.amount}.`,
-        );
-      }
-
-      const mail = parseMailConfig();
-      let fulfilled;
-      try {
-        fulfilled = await fulfilPurchase(
-          { db: ctx.db, cipher: ctx.keyCipher, mail, now: clock.now() },
-          {
-            paypalId: capture.id,
-            plan: checkout.plan,
-            amount: checkout.amount,
-            currency: checkout.currency,
-            payerEmail: capture.payerEmail,
-            payerId: capture.payerId,
-            couponCode: checkout.coupon_code,
-            provider: 'paypal',
-            rawJson: JSON.stringify(capture.raw),
-          },
-        );
-      } catch (err) {
-        request.log.error({ err }, 'fulfil after capture failed');
-        return sendError(reply, clock, 'server_error', {}, err instanceof Error ? err.message : 'Fulfilment failed.');
-      }
-
-      await write(ctx.db, `UPDATE checkouts SET status = 'COMPLETED' WHERE paypal_order_id = ?`, [
-        request.params.orderId,
-      ]);
-
-      return sendOk(reply, clock, {
-        ok: true,
-        plan: fulfilled.plan,
-        amount: fulfilled.amount,
-        invoice_number: fulfilled.invoiceNumber,
-        email: maskEmail(fulfilled.email),
-        already_fulfilled: fulfilled.alreadyFulfilled,
-        note: 'License key and invoice PDF were emailed to your PayPal address.',
-      });
     },
   );
 
@@ -301,11 +291,12 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
       schema: { body: devPurchaseBody },
     },
     async (request, reply) => {
-      if (readPayPalConfig() !== null) {
+      const paypal = await resolvePayPal(ctx);
+      if (paypal !== null) {
         return sendError(reply, clock, 'bad_request', {}, 'PayPal is configured; use the real checkout.');
       }
-      if (process.env.NODE_ENV === 'production') {
-        return sendError(reply, clock, 'forbidden', {}, 'DEV checkout is disabled in production.');
+      if (!devCheckoutAllowed({ ...ctx.config, paypal })) {
+        return sendError(reply, clock, 'forbidden', {}, 'DEV checkout is disabled on this server.');
       }
 
       let quote;
@@ -329,13 +320,12 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
         amount: quote.amount,
         currency: 'USD',
         couponCode: quote.couponCode,
-      });
+      }, clock.now());
 
-      const mail = parseMailConfig();
       let fulfilled;
       try {
         fulfilled = await fulfilPurchase(
-          { db: ctx.db, cipher: ctx.keyCipher, mail, now: clock.now() },
+          { db: ctx.db, cipher: ctx.keyCipher, invoiceDir: (await resolveMailConfig(ctx)).dir, now: clock.now() },
           {
             paypalId: orderId,
             plan: request.body.plan,
@@ -354,6 +344,7 @@ export const publicRoutes: FastifyPluginAsync<{ ctx: AppContext }> = async (app,
       }
 
       await write(ctx.db, `UPDATE checkouts SET status = 'COMPLETED' WHERE paypal_order_id = ?`, [orderId]);
+      await sendKeyEmail(ctx, fulfilled.licenseId);
 
       return sendOk(reply, clock, {
         ok: true,

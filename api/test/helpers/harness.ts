@@ -76,6 +76,8 @@ export interface HarnessOptions {
   /** Capture the application log (JSON lines) instead of discarding it. */
   logStream?: { write(line: string): void };
   logLevel?: string;
+  /** Payment-related settings; PayPal is off by default. */
+  config?: Partial<Pick<Config, 'nodeEnv' | 'siteUrl' | 'paypal'>>;
   /** Where the fake clock starts. Default: 2026-11-10T08:00:00Z. */
   start?: Date;
 }
@@ -165,6 +167,8 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     // High enough that only the rate-limit tests ever reach a limit.
     rateLimit: { windowSec: 60, ipMax: 100_000, keyMax: 100_000, ...options.rateLimit },
     migrationsDir: MIGRATIONS_DIR,
+    paypal: null,
+    ...options.config,
   };
 
   const signer = createSigner(generateKeyPairSync('ed25519').privateKey);

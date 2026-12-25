@@ -473,11 +473,38 @@ export interface Settings {
   paypal_plan_id: string | null
   /** Gmail / SMTP outbound mail. */
   mail: MailSettings
+  /** PayPal checkout credentials and whether the Buy buttons work. */
+  paypal: PayPalSettings
+}
+
+export type PayPalMode = 'sandbox' | 'live'
+
+export interface PayPalSettings {
+  /** True when the Buy buttons on the site work. */
+  ready: boolean
+  /** Which credentials are in use: this page, the server's env file, or none. */
+  source: 'settings' | 'env' | 'none'
+  mode: PayPalMode
+  /** Stored from this page. Public: the site sends it to every browser. */
+  client_id: string | null
+  /** The secret is write-only; this only says whether one is stored. */
+  secret_set: boolean
+  /** The server's env file has PAYPAL_CLIENT_ID and PAYPAL_SECRET. */
+  env_set: boolean
+}
+
+export interface PayPalSettingsUpdate {
+  /** null or "" switches the stored credentials off and removes the secret. */
+  client_id: string | null
+  /** Omit = keep the stored secret. A non-empty string replaces it. */
+  secret?: string | null
+  mode: PayPalMode
 }
 
 /** Everything the Settings page can change. null clears a value that may be unset. */
-export type SettingsUpdate = Omit<Settings, 'paypal_plan_id' | 'mail'> & {
+export type SettingsUpdate = Omit<Settings, 'paypal_plan_id' | 'mail' | 'paypal'> & {
   mail: MailSettingsUpdate
+  paypal: PayPalSettingsUpdate
 }
 
 // ---------------------------------------------------------------------------

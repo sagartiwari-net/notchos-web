@@ -104,9 +104,10 @@ export const MODE_SPECS: Record<Mode, ModeSpec> = {
     balanceMax: 84,
     faces: {
       home: 300,
-      tray: 320,
+      // These two hold more than 320 pt of sample content at web type sizes.
+      tray: 344,
       tools: 320,
-      android: 320,
+      android: 348,
       translate: 320,
       timers: 320,
       prompter: 320,
@@ -184,6 +185,22 @@ export const PIECE = {
   shadowW: 400,
   shadowH: 300,
   shadowPad: 46,
+};
+
+/**
+ * The open island's outline (Lumen/Sources/SurfaceRoot.swift, notchContourPath). It hangs from a
+ * neck as wide as the camera housing; the shoulder sits `below` points under the resting lip.
+ */
+export const CONTOUR = {
+  below: 2,
+  inW: 34,
+  inH: 14,
+  outW: 84,
+  outH: 26,
+  radius: 24,
+  /** The path takes over from the pieces at `from`, and has its full shape by `settled`. */
+  from: 0.02,
+  settled: 0.4,
 };
 
 export const MOTION = {

@@ -135,6 +135,23 @@ const compact = MODE_SPECS.compact.faces;
     {pieces.map((piece) => <i data-piece={piece} />)}
   </div>
   {faces && <div class="notch__gloss" data-part="gloss" aria-hidden="true" />}
+  {
+    /* The open island: one path, the same outline the app draws (see controller.contourPath). */
+    faces && (
+      <svg class="notch__contour" width="1" height="1" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id={`${id}-gloss`} data-contour-grad gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="14">
+            <stop offset="0" stop-color="#fff" stop-opacity="0.06" />
+            <stop offset="1" stop-color="#fff" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+        <path class="notch__contour-stroke" data-contour="stroke" />
+        <path class="notch__contour-open" data-contour="open" />
+        <path class="notch__contour-closed" data-contour="closed" />
+        <path data-contour="gloss" fill={`url(#${id}-gloss)`} />
+      </svg>
+    )
+  }
 
   {
     faces && (

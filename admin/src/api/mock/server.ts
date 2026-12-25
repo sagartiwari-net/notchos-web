@@ -1039,6 +1039,7 @@ function freshInstallSettings(db: MockDb): Settings {
     download_url: null,
     app_version: null,
     paypal_plan_id: null,
+    paypal: { ready: false, source: 'none', mode: 'sandbox', client_id: null, secret_set: false, env_set: false },
     mail: db.settings.mail ?? defaultMail(),
   }
 }
@@ -1231,10 +1232,31 @@ const updateSettings: Handler = ({ db, now, body, flags }) => {
     ...pairs.filter(([, from, to]) => from !== to).map(([name, from, to]) => `${name}: ${show(from)} → ${show(to)}`),
     ...mailResult.changes,
   ]
+  // Same rules as the API: a client id needs a secret, an empty client id removes both.
+  const pp = (typeof body.paypal === 'object' && body.paypal !== null ? body.paypal : {}) as Record<string, unknown>
+  const ppId = typeof pp.client_id === 'string' && pp.client_id.trim() !== '' ? pp.client_id.trim() : null
+  const ppSecretTyped = typeof pp.secret === 'string' && pp.secret.trim() !== ''
+  const ppSecretSet = ppId !== null && (ppSecretTyped || (pp.secret === undefined && before.paypal.secret_set))
+  const ppMode = pp.mode === 'live' ? 'live' : 'sandbox'
+  if (ppId !== null && !ppSecretSet) {
+    invalid({ 'paypal.secret': 'A Client ID needs its Secret.' })
+  }
+  const paypal: Settings['paypal'] = {
+    ready: ppId !== null,
+    source: ppId !== null ? 'settings' : 'none',
+    mode: ppMode,
+    client_id: ppId,
+    secret_set: ppSecretSet,
+    env_set: false,
+  }
+  if (before.paypal.client_id !== ppId) changes.push(`paypal.client_id: ${before.paypal.client_id ?? 'not set'} → ${ppId ?? 'not set'}`)
+  if (before.paypal.mode !== ppMode) changes.push(`paypal.mode: ${before.paypal.mode} → ${ppMode}`)
+  if (ppSecretTyped) changes.push('paypal.secret: updated')
   const saved: Settings = {
     ...before,
     ...nextCore,
     mail: mailResult.mail,
+    paypal,
   }
   if (changes.length > 0) {
     db.settings = saved

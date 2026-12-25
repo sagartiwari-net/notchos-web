@@ -75,13 +75,18 @@
     </article>
   </div>
 
+  <p class="price-soon" data-checkout-soon hidden>
+    Paid plans open soon. Until then NotchOS is free to try: <a href="/trial">start the 7-day trial</a>, no card
+    needed.
+  </p>
+
   <div class="price-checkout" data-checkout hidden>
     <p class="price-checkout__title" data-checkout-title></p>
-    <label class="price-checkout__email">
+    <label class="price-checkout__email" data-checkout-dev>
       <span>PayPal email (key + invoice go here)</span>
       <input type="email" name="payer_email" data-payer-email required autocomplete="email" placeholder="you@paypal.com" />
     </label>
-    <div class="price-checkout__actions">
+    <div class="price-checkout__actions" data-checkout-dev>
       <button type="button" class="btn btn--primary" data-checkout-confirm>Confirm purchase</button>
       <button type="button" class="btn btn--ghost" data-checkout-cancel>Cancel</button>
     </div>
@@ -92,6 +97,7 @@
   <div id="paypal-buttons" class="price-paypal" data-paypal-buttons hidden></div>
 
   <ul class="price-foot" aria-label="Good to know">
+    <li>Needs an Apple silicon Mac with macOS 26 or later</li>
     <li>7-day in-app trial, no card — one per Mac</li>
     <li>Key + invoice emailed to your PayPal address</li>
     <li>Share coupons apply only to Lifetime (max 20%)</li>
@@ -100,6 +106,22 @@
 </section>
 
 <style>
+  .price-soon {
+    margin: 1.5rem auto 0;
+    max-width: 34rem;
+    padding: 0.85rem 1.1rem;
+    border: 1px solid var(--cmp-border);
+    border-radius: 0.9rem;
+    background: var(--cmp-panel);
+    color: var(--cmp-ink-2);
+    text-align: center;
+  }
+  .price-soon a {
+    color: var(--cmp-ink-1);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   .price-card__extra {
     margin: 0.75rem 0 0;
     text-align: center;
@@ -125,6 +147,9 @@
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--cmp-ink-2);
+  }
+  .price-card__coupon[hidden] {
+    display: none;
   }
   .price-card__coupon input,
   .price-checkout__email input {
@@ -171,6 +196,9 @@
     flex-wrap: wrap;
     gap: 0.6rem;
     margin-top: 0.9rem;
+  }
+  .price-checkout [data-checkout-dev][hidden] {
+    display: none;
   }
   .price-checkout__status {
     margin: 0.75rem 0 0;
@@ -249,6 +277,16 @@
         const lifetimeEl = root.querySelector('[data-price="lifetime"]');
         if (monthlyEl) monthlyEl.textContent = money(config.prices.monthly);
         if (lifetimeEl) lifetimeEl.textContent = money(config.prices.lifetime);
+        // Neither PayPal nor local DEV checkout: leave both buttons disabled.
+        if (!config.paypal_ready && !config.dev_checkout) {
+          config = null;
+          if (buyMonthly) buyMonthly.textContent = 'Checkout opens soon';
+          if (buyLifetime) buyLifetime.textContent = 'Checkout opens soon';
+          // A coupon cannot be used yet, so do not ask for one.
+          root.querySelector<HTMLElement>('.price-card__coupon')?.setAttribute('hidden', '');
+          root.querySelector<HTMLElement>('[data-checkout-soon]')?.removeAttribute('hidden');
+          return;
+        }
         const label = config.paypal_ready ? 'Buy with PayPal' : 'Buy (local DEV)';
         if (buyMonthly) {
           buyMonthly.disabled = false;
@@ -348,10 +386,43 @@
       }
     }
 
+    /** The status box without the email field and the button of the local DEV checkout. */
+    function showPayPalStatus(text: string, ok = true) {
+      root!.querySelectorAll<HTMLElement>('[data-checkout-dev]').forEach((el) => (el.hidden = true));
+      if (checkout) checkout.hidden = false;
+      showStatus(text, ok);
+    }
+
+    /**
+     * Ask our server to finish the payment. Repeating the call is safe (it never charges
+     * twice), so a lost answer or an unfinished one is asked again before giving up.
+     */
+    async function finishPayment(orderId: string): Promise<any> {
+      let last: any = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (attempt > 0) await new Promise((done) => setTimeout(done, 3000));
+        try {
+          const res = await fetch(`/api/pay/orders/${encodeURIComponent(orderId)}/capture`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          });
+          const json = await res.json();
+          if (res.status < 500 && res.status !== 429 && json.status !== 'processing') return json;
+          last = json;
+        } catch {
+          // Network error or a proxy page instead of JSON.
+        }
+      }
+      return { ...last, ok: false, status: 'processing' };
+    }
+
     /** @param {'monthly' | 'lifetime'} plan */
     async function runPayPal(plan) {
       if (!config?.paypal_client_id || !paypalHost) return;
       setBusy(true);
+      if (keyEl) keyEl.hidden = true;
+      if (checkoutTitle) checkoutTitle.textContent = plan === 'monthly' ? 'Monthly' : 'Lifetime';
       try {
         /** @type {Record<string, string>} */
         const body = { plan };
@@ -365,8 +436,7 @@
         });
         const created = await createRes.json();
         if (!createRes.ok || !created.order_id) {
-          showStatus(created.message || 'Could not start PayPal.', false);
-          if (checkout) checkout.hidden = false;
+          showPayPalStatus(created.message || 'Could not start PayPal.', false);
           return;
         }
 
@@ -387,26 +457,51 @@
         window.paypal
           .Buttons({
             createOrder: () => created.order_id,
-            onApprove: async () => {
-              const cap = await fetch(`/api/pay/orders/${encodeURIComponent(created.order_id)}/capture`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: '{}',
-              });
-              const json = await cap.json();
-              if (checkout) checkout.hidden = false;
-              if (!cap.ok || !json.ok) {
-                showStatus(json.message || 'Capture failed.', false);
+            onApprove: async (_data: unknown, actions: any) => {
+              showPayPalStatus('Finishing your payment… keep this page open.');
+              const json = await finishPayment(created.order_id);
+              if (json.ok) {
+                paypalHost.hidden = true;
+                if (json.email_sent) {
+                  showPayPalStatus(`Paid. Invoice ${json.invoice_number} · key emailed to ${json.email}.`);
+                  return;
+                }
+                showPayPalStatus(
+                  `Paid. Invoice ${json.invoice_number}. We could not email your key yet, so save it now. Activate with ${json.license_email} and this key:`,
+                );
+                if (keyEl) {
+                  keyEl.hidden = false;
+                  keyEl.textContent = json.key;
+                }
                 return;
               }
-              showStatus(`Paid. Invoice ${json.invoice_number} · key emailed to ${json.email}.`);
+              if (json.status === 'not_paid' || json.status === 'coupon_unavailable') {
+                showPayPalStatus(json.message, false);
+                // Lets the buyer pick another card in the same PayPal window.
+                if (json.declined) return actions.restart();
+                return;
+              }
+              if (['pending', 'processing', 'review'].includes(json.status)) {
+                paypalHost.hidden = true;
+                const order = json.support_email
+                  ? `Questions? Write to ${json.support_email} with order ${created.order_id}.`
+                  : `Your order number: ${created.order_id}.`;
+                const text =
+                  json.status === 'pending'
+                    ? 'PayPal is still reviewing your payment. We email your key as soon as it clears.'
+                    : json.status === 'review'
+                      ? 'We need to check your payment by hand before we can send your key.'
+                      : 'We are still confirming your payment. If it went through, we email your key within a few minutes.';
+                showPayPalStatus(`${text} Please do not pay again. ${order}`);
+                return;
+              }
+              showPayPalStatus(json.message || 'The payment could not be finished.', false);
             },
-            onError: () => showStatus('PayPal error. Try again.', false),
+            onError: () => showPayPalStatus('PayPal error. Try again.', false),
           })
           .render(paypalHost);
       } catch (err) {
-        showStatus(err instanceof Error ? err.message : 'PayPal checkout failed.', false);
-        if (checkout) checkout.hidden = false;
+        showPayPalStatus(err instanceof Error ? err.message : 'PayPal checkout failed.', false);
       } finally {
         setBusy(false);
       }

@@ -7,6 +7,7 @@
 //   price_monthly, price_lifetime, app_version, paypal_plan_id (read-only here)
 //   mail_mode, mail_smtp_host, mail_smtp_port, mail_smtp_secure, mail_smtp_user,
 //   mail_smtp_pass (encrypted with KEY_ENC_SECRET, never returned), mail_from, mail_support_email
+//   paypal_client_id, paypal_mode, paypal_secret (encrypted the same way, never returned)
 //
 // A null value is stored as "no row".
 
@@ -15,6 +16,8 @@ import type { AppContext } from '../context.ts';
 import type { Queryable } from '../db/pool.ts';
 import { selectRows, withTransaction, write } from '../db/pool.ts';
 import { sendOk } from '../http/respond.ts';
+import { PAYPAL_SECRET_AAD, payPalStatus, readStoredPayPal } from '../services/paypal-store.ts';
+import type { PayPalMode, PayPalStatus } from '../services/paypal-store.ts';
 import { getNumericSetting, SETTING_RANGE } from '../services/settings.ts';
 import type { NumericSetting } from '../services/settings.ts';
 import { writeAudit } from './audit.ts';
@@ -52,6 +55,9 @@ interface Settings {
   paypal_plan_id: string | null;
   mail: MailSettings;
 }
+
+/** GET and PUT answer with the settings plus the live PayPal state. */
+type SettingsView = Settings & { paypal: PayPalStatus };
 
 const SMTP_PASS_AAD = 'setting:mail_smtp_pass';
 
@@ -177,6 +183,57 @@ function readMailUpdate(raw: unknown, current: MailSettings, fields: Record<stri
   return { next, pass, changes };
 }
 
+/**
+ * PayPal credentials typed on the Settings page. Omitted secret = keep the stored one.
+ * An empty client id switches the stored credentials off and removes the secret with it.
+ */
+async function readPayPalUpdate(q: Queryable, raw: unknown, fields: Record<string, string>) {
+  const body = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {};
+  const current = await readStoredPayPal(q);
+  const changes: string[] = [];
+
+  let clientId = current.clientId;
+  if (body.client_id === null || body.client_id === '') {
+    clientId = null;
+  } else if (typeof body.client_id === 'string') {
+    const value = body.client_id.trim();
+    if (!/^[A-Za-z0-9_-]{20,200}$/.test(value)) {
+      fields['paypal.client_id'] = 'Paste the Client ID from your PayPal app (letters, digits, - and _).';
+    } else {
+      clientId = value;
+    }
+  } else if (body.client_id !== undefined) {
+    fields['paypal.client_id'] = 'Paste the Client ID from your PayPal app.';
+  }
+
+  let secret: PassChange = { kind: 'keep' };
+  if (Object.prototype.hasOwnProperty.call(body, 'secret') && body.secret !== undefined) {
+    if (body.secret === null || body.secret === '') {
+      secret = { kind: 'clear' };
+    } else if (typeof body.secret === 'string' && /^[A-Za-z0-9_-]{20,200}$/.test(body.secret.trim())) {
+      secret = { kind: 'set', value: body.secret.trim() };
+    } else {
+      fields['paypal.secret'] = 'Paste the Secret from your PayPal app, or leave blank to keep the current one.';
+    }
+  }
+  if (clientId === null && current.secretEnc !== null && secret.kind === 'keep') secret = { kind: 'clear' };
+
+  let mode: PayPalMode = current.mode;
+  if (body.mode === 'sandbox' || body.mode === 'live') mode = body.mode;
+  else if (body.mode !== undefined) fields['paypal.mode'] = 'Choose sandbox (test money) or live (real money).';
+
+  const secretSetAfter = secret.kind === 'keep' ? current.secretEnc !== null : secret.kind === 'set';
+  if (clientId !== null && !secretSetAfter) fields['paypal.secret'] = 'A Client ID needs its Secret.';
+  if (clientId === null && secret.kind === 'set') fields['paypal.client_id'] = 'A Secret needs its Client ID.';
+
+  const show = (value: string | null) => (value === null ? 'not set' : value);
+  if (current.clientId !== clientId) changes.push(`paypal.client_id: ${show(current.clientId)} → ${show(clientId)}`);
+  if (current.mode !== mode) changes.push(`paypal.mode: ${current.mode} → ${mode}`);
+  if (secret.kind === 'set') changes.push('paypal.secret: updated');
+  if (secret.kind === 'clear' && current.secretEnc !== null) changes.push('paypal.secret: cleared');
+  return { clientId, mode, secret, changes };
+}
+
 async function putSetting(q: Queryable, name: string, value: string | number | boolean | null): Promise<void> {
   if (value === null) {
     await write(q, 'DELETE FROM settings WHERE name = ?', [name]);
@@ -190,10 +247,11 @@ async function putSetting(q: Queryable, name: string, value: string | number | b
 
 export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { clock, db } = ctx;
+  const view = async (): Promise<SettingsView> => ({ ...(await readSettings(db)), paypal: await payPalStatus(ctx) });
 
   app.get(
     '/settings',
-    routeHandler(clock, async (_request, reply) => sendOk(reply, clock, { ...(await readSettings(db)) })),
+    routeHandler(clock, async (_request, reply) => sendOk(reply, clock, { ...(await view()) })),
   );
 
   app.put(
@@ -220,6 +278,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
       const now = clock.now();
       const before = await readSettings(db);
       const mail = readMailUpdate(body.mail, before.mail, fields);
+      const paypal = await readPayPalUpdate(db, body.paypal, fields);
       const next = {
         price_monthly: optional(prices.monthly, readPrice, 'prices.monthly', 'Enter a price above zero, for example 4.99.'),
         price_lifetime: optional(prices.lifetime, readPrice, 'prices.lifetime', 'Enter a price above zero, for example 29.99.'),
@@ -244,6 +303,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
       const changes = [
         ...pairs.filter(([, from, to]) => from !== to).map(([name, from, to]) => `${name}: ${show(from)} → ${show(to)}`),
         ...mail.changes,
+        ...paypal.changes,
       ];
 
       await withTransaction(db, async (tx) => {
@@ -266,6 +326,13 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
         } else if (mail.pass.kind === 'clear') {
           await putSetting(tx, 'mail_smtp_pass', null);
         }
+        await putSetting(tx, 'paypal_client_id', paypal.clientId);
+        await putSetting(tx, 'paypal_mode', paypal.mode);
+        if (paypal.secret.kind === 'set') {
+          await putSetting(tx, 'paypal_secret', ctx.secretBox.encrypt(paypal.secret.value, PAYPAL_SECRET_AAD));
+        } else if (paypal.secret.kind === 'clear') {
+          await putSetting(tx, 'paypal_secret', null);
+        }
         await writeAudit(tx, {
           adminId: request.admin!.id,
           action: 'settings.update',
@@ -276,7 +343,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
         });
       });
 
-      return sendOk(reply, clock, { ...(await readSettings(db)) });
+      return sendOk(reply, clock, { ...(await view()) });
     }),
   );
 }

@@ -1,16 +1,21 @@
-// Fulfil a paid checkout: payment row + license + coupon redeem + invoice + email.
+// Fulfil a paid checkout: payment row + license + coupon redeem + invoice, then the email.
 // Idempotent on paypal_id (unique).
+//
+// The money is already taken when fulfilPurchase runs, so nothing the buyer agreed to is
+// checked again here: a price change or a coupon that ended in between never costs the key.
 
 import { readFileSync } from 'node:fs';
 import type { LicenseKeyCipher } from '../crypto/license-key.ts';
 import type { Db } from '../db/pool.ts';
-import { selectOne, withTransaction, write } from '../db/pool.ts';
-import type { MailConfig } from '../emails/mail-config.ts';
+import { isDuplicateKeyError, selectOne, withTransaction, write } from '../db/pool.ts';
+import type { CoreContext } from '../context.ts';
+import { logEmail } from '../emails/email-log.ts';
 import { sendTemplate } from '../emails/mailer.ts';
+import { resolveMailConfig } from '../emails/resolve-mail.ts';
 import { addDays } from '../lib/time.ts';
 import { getCouponByCode, lifetimePriceAfterCoupon, normalizeCouponCode } from './coupons.ts';
 import { createInvoice } from './invoices.ts';
-import { createLicense, type LicensePlan } from './licenses.ts';
+import { createLicense, getLicense, type LicensePlan } from './licenses.ts';
 
 export interface FulfilInput {
   paypalId: string;
@@ -31,82 +36,74 @@ export interface FulfilResult {
   plan: LicensePlan;
   invoiceNumber: string;
   amount: string;
-  couponPercent: number | null;
   alreadyFulfilled: boolean;
 }
 
-async function readPrice(db: Db, name: 'price_monthly' | 'price_lifetime', fallback: string): Promise<string> {
-  const row = await selectOne<{ value: string }>(db, 'SELECT value FROM settings WHERE name = ?', [name]);
-  if (row && /^\d+(\.\d{1,2})?$/.test(row.value)) return Number(row.value).toFixed(2);
-  return fallback;
+interface FulfilDeps {
+  db: Db;
+  cipher: LicenseKeyCipher;
+  /** Invoice PDFs go to <invoiceDir>/invoices. */
+  invoiceDir: string;
+  now: Date;
 }
 
-export async function fulfilPurchase(
-  deps: { db: Db; cipher: LicenseKeyCipher; mail: MailConfig; now: Date },
-  input: FulfilInput,
-): Promise<FulfilResult> {
-  const existing = await selectOne<{ license_id: number | null; amount: string; payer_email: string | null }>(
+async function findFulfilled(deps: FulfilDeps, paypalId: string): Promise<FulfilResult | null> {
+  const payment = await selectOne<{ license_id: number | null; amount: string }>(
     deps.db,
-    'SELECT license_id, amount, payer_email FROM payments WHERE paypal_id = ?',
-    [input.paypalId],
+    'SELECT license_id, amount FROM payments WHERE paypal_id = ?',
+    [paypalId],
   );
-  if (existing?.license_id) {
-    const lic = await selectOne<{ id: number; email: string; plan: LicensePlan; key_enc: string; key_hash: string }>(
-      deps.db,
-      'SELECT id, email, plan, key_enc, key_hash FROM licenses WHERE id = ?',
-      [existing.license_id],
-    );
-    if (lic) {
-      const inv = await selectOne<{ number: string }>(
-        deps.db,
-        'SELECT number FROM invoices WHERE license_id = ? ORDER BY id DESC LIMIT 1',
-        [lic.id],
-      );
-      return {
-        licenseId: lic.id,
-        key: deps.cipher.decrypt(lic.key_enc, lic.key_hash),
-        email: lic.email,
-        plan: lic.plan,
-        invoiceNumber: inv?.number ?? '',
-        amount: Number(existing.amount).toFixed(2),
-        couponPercent: null,
-        alreadyFulfilled: true,
-      };
+  if (payment === null || payment.license_id === null) return null;
+  const license = await getLicense(deps.db, payment.license_id);
+  if (license === null) return null;
+  const invoice = await selectOne<{ number: string }>(
+    deps.db,
+    'SELECT number FROM invoices WHERE license_id = ? ORDER BY id DESC LIMIT 1',
+    [license.id],
+  );
+  return {
+    licenseId: license.id,
+    key: deps.cipher.decrypt(license.key_enc, license.key_hash),
+    email: license.email,
+    plan: license.plan,
+    invoiceNumber: invoice?.number ?? '',
+    amount: Number(payment.amount).toFixed(2),
+    alreadyFulfilled: true,
+  };
+}
+
+export async function fulfilPurchase(deps: FulfilDeps, input: FulfilInput): Promise<FulfilResult> {
+  // A duplicate key means somebody else was faster: with this payment (then it is found on
+  // the next round) or with the next invoice number (then the next round takes a new one).
+  for (let attempt = 1; ; attempt++) {
+    const existing = await findFulfilled(deps, input.paypalId);
+    if (existing !== null) return existing;
+    try {
+      return await createPurchase(deps, input);
+    } catch (err) {
+      if (!isDuplicateKeyError(err) || attempt >= 10) throw err;
     }
   }
+}
 
-  const monthlyList = await readPrice(deps.db, 'price_monthly', '3.00');
-  const lifetimeList = await readPrice(deps.db, 'price_lifetime', '15.00');
+/** What the plan cost before the coupon: today's price when it explains what was paid. */
+async function listAmountFor(db: Db, paid: string, percent: number | null): Promise<string> {
+  if (percent === null) return paid;
+  const row = await selectOne<{ value: string }>(db, "SELECT value FROM settings WHERE name = 'price_lifetime'");
+  const list = Number(row?.value ?? '15.00');
+  if (lifetimePriceAfterCoupon(list, percent) === paid) return list.toFixed(2);
+  return (Number(paid) / (1 - percent / 100)).toFixed(2);
+}
 
-  let listAmount = input.plan === 'lifetime' ? lifetimeList : monthlyList;
-  let couponPercent: number | null = null;
-  let couponId: number | null = null;
-  let expectedAmount = listAmount;
+async function createPurchase(deps: FulfilDeps, input: FulfilInput): Promise<FulfilResult> {
+  const paid = Number(input.amount).toFixed(2);
+  const code = input.couponCode === null ? null : normalizeCouponCode(input.couponCode);
+  const coupon = code === null ? null : await getCouponByCode(deps.db, code);
+  const couponId = coupon?.id ?? null;
+  const couponPercent = coupon?.percent ?? null;
+  const listAmount = await listAmountFor(deps.db, paid, couponPercent);
 
-  if (input.couponCode) {
-    if (input.plan !== 'lifetime') throw new Error('coupons are lifetime only');
-    const code = normalizeCouponCode(input.couponCode);
-    if (!code) throw new Error('invalid coupon');
-    const coupon = await getCouponByCode(deps.db, code);
-    if (!coupon || coupon.status !== 'active' || coupon.redemption_count >= coupon.max_redemptions) {
-      throw new Error('coupon not usable');
-    }
-    if (coupon.expires_at && coupon.expires_at.getTime() <= deps.now.getTime()) throw new Error('coupon expired');
-    couponPercent = coupon.percent;
-    couponId = coupon.id;
-    expectedAmount = lifetimePriceAfterCoupon(Number(lifetimeList), coupon.percent);
-  }
-
-  if (Number(input.amount).toFixed(2) !== Number(expectedAmount).toFixed(2)) {
-    throw new Error(`amount mismatch: got ${input.amount}, expected ${expectedAmount}`);
-  }
-
-  const created = await withTransaction(deps.db, async (tx) => {
-    const again = await selectOne<{ license_id: number | null }>(tx, 'SELECT license_id FROM payments WHERE paypal_id = ?', [
-      input.paypalId,
-    ]);
-    if (again?.license_id) throw new Error('race: already fulfilled');
-
+  return withTransaction(deps.db, async (tx): Promise<FulfilResult> => {
     const expiresAt = input.plan === 'monthly' ? addDays(deps.now, 30) : null;
     const license = await createLicense(
       tx,
@@ -132,7 +129,7 @@ export async function fulfilPurchase(
       [
         license.id,
         input.paypalId,
-        expectedAmount,
+        paid,
         input.currency.toUpperCase(),
         input.payerEmail,
         input.payerId,
@@ -154,7 +151,7 @@ export async function fulfilPurchase(
           input.payerEmail,
           input.payerId,
           listAmount,
-          expectedAmount,
+          paid,
           deps.now,
         ],
       );
@@ -169,7 +166,7 @@ export async function fulfilPurchase(
       );
     }
 
-    const discount = (Number(listAmount) - Number(expectedAmount)).toFixed(2);
+    const discount = (Number(listAmount) - Number(paid)).toFixed(2);
     const invoice = await createInvoice(
       tx,
       {
@@ -179,45 +176,85 @@ export async function fulfilPurchase(
         plan: input.plan,
         listAmount,
         discountAmount: discount,
-        totalAmount: expectedAmount,
+        totalAmount: paid,
         couponId,
         couponPercent,
         provider: input.provider === 'paypal' ? 'paypal' : 'manual',
       },
       deps.now,
-      deps.mail.dir,
+      deps.invoiceDir,
     );
 
-    return { license, invoice, paymentId: pay.insertId, expectedAmount, couponPercent };
-  });
-
-  const template = input.plan === 'lifetime' ? 'purchase_lifetime' : 'purchase_monthly';
-  let pdfAttachment: { filename: string; content: Buffer } | undefined;
-  try {
-    pdfAttachment = {
-      filename: `${created.invoice.number}.pdf`,
-      content: readFileSync(created.invoice.pdfPath),
+    return {
+      licenseId: license.id,
+      key: license.key,
+      email: input.payerEmail,
+      plan: input.plan,
+      invoiceNumber: invoice.number,
+      amount: paid,
+      alreadyFulfilled: false,
     };
-  } catch {
-    pdfAttachment = undefined;
+  });
+}
+
+/**
+ * Email the key and the invoice of a bought license, unless that already happened. Never
+ * throws: the license exists, and recovery sends the mail later. Uses the SMTP settings of
+ * the admin panel. Returns true only when the buyer really got (or had got) the email.
+ */
+export async function sendKeyEmail(ctx: CoreContext, licenseId: number): Promise<boolean> {
+  const now = ctx.clock.now();
+  let to = '';
+  let template: 'purchase_lifetime' | 'purchase_monthly' = 'purchase_lifetime';
+  try {
+    const license = await getLicense(ctx.db, licenseId);
+    if (license === null || license.status !== 'active') return false;
+    to = license.email;
+    template = license.plan === 'lifetime' ? 'purchase_lifetime' : 'purchase_monthly';
+
+    const sent = await selectOne(
+      ctx.db,
+      "SELECT id FROM email_log WHERE license_id = ? AND status = 'sent' AND template LIKE 'purchase%' LIMIT 1",
+      [licenseId],
+    );
+    if (sent !== null) return true;
+
+    const invoice = await selectOne<{ number: string; pdf_path: string | null }>(
+      ctx.db,
+      'SELECT number, pdf_path FROM invoices WHERE license_id = ? ORDER BY id DESC LIMIT 1',
+      [licenseId],
+    );
+    let attachment: { filename: string; content: Buffer } | undefined;
+    try {
+      if (invoice?.pdf_path) attachment = { filename: `${invoice.number}.pdf`, content: readFileSync(invoice.pdf_path) };
+    } catch {
+      // No file: the key matters more than the PDF.
+    }
+
+    const result = await sendTemplate(
+      await resolveMailConfig(ctx),
+      template,
+      {
+        email: to,
+        key: ctx.keyCipher.decrypt(license.key_enc, license.key_hash),
+        expiresAt: license.expires_at?.toISOString().slice(0, 10),
+      },
+      attachment,
+    );
+    const status = result.mode === 'smtp' ? 'sent' : 'file';
+    await logEmail(ctx.db, { to, template, status, licenseId, createdAt: now });
+    return status === 'sent';
+  } catch (err) {
+    await logEmail(ctx.db, {
+      to,
+      template,
+      status: 'failed',
+      error: err instanceof Error ? err.message : String(err),
+      licenseId,
+      createdAt: now,
+    }).catch(() => {});
+    return false;
   }
-
-  await sendTemplate(deps.mail, template, {
-    email: input.payerEmail,
-    key: created.license.key,
-    expiresAt: created.license.expiresAt ? created.license.expiresAt.toISOString().slice(0, 10) : undefined,
-  }, pdfAttachment);
-
-  return {
-    licenseId: created.license.id,
-    key: created.license.key,
-    email: input.payerEmail,
-    plan: input.plan,
-    invoiceNumber: created.invoice.number,
-    amount: created.expectedAmount,
-    couponPercent: created.couponPercent,
-    alreadyFulfilled: false,
-  };
 }
 
 export function maskEmail(email: string): string {

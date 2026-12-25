@@ -29,6 +29,7 @@ import { gsap } from 'gsap';
 import {
   ACTIVITIES,
   CLIP,
+  CONTOUR,
   FACES,
   HAIRLINE,
   MODE_SPECS,
@@ -208,6 +209,12 @@ export class NotchController {
   private closedTone: HTMLElement | null;
   private shadow: HTMLElement | null;
   private gloss: HTMLElement | null;
+  /** The open island's outline, drawn as one path (SurfaceRoot.notchContourPath). */
+  private contour: SVGPathElement[] = [];
+  private contourClosed: SVGPathElement | null = null;
+  private contourGloss: SVGPathElement | null = null;
+  private contourGrad: SVGLinearGradientElement | null = null;
+  private contourOn = false;
   private clipB: HTMLElement | null;
   private clipL: HTMLElement | null;
   private clipR: HTMLElement | null;
@@ -224,6 +231,7 @@ export class NotchController {
   private chipsLeft: Array<HTMLElement | null>;
   private chipsRight: Array<HTMLElement | null>;
   private lastOpacity = new WeakMap<HTMLElement, number>();
+  private lastEar = new WeakMap<HTMLElement, number>();
   private place: Place = place3d;
 
   constructor(root: HTMLElement) {
@@ -252,6 +260,10 @@ export class NotchController {
     this.fillClosed = pieces(this.closedTone);
     this.shadow = q('[data-part="shadow"]');
     this.gloss = q('[data-part="gloss"]');
+    this.contour = Array.from(root.querySelectorAll<SVGPathElement>('[data-contour]'));
+    this.contourClosed = root.querySelector<SVGPathElement>('[data-contour="closed"]');
+    this.contourGloss = root.querySelector<SVGPathElement>('[data-contour="gloss"]');
+    this.contourGrad = root.querySelector<SVGLinearGradientElement>('[data-contour-grad]');
     this.clipB = q('[data-clip="b"]');
     this.clipL = q('[data-clip="l"]');
     this.clipR = q('[data-clip="r"]');
@@ -324,7 +336,24 @@ export class NotchController {
    */
   get reach(): { left: number; right: number; height: number } {
     const g = this.frameOf(this.logical, this.scratchReach).geo;
-    return { left: -g.xl * this.fit, right: g.xr * this.fit, height: g.h * this.fit };
+    // Closed, the chip bubbles stand beside the lip.
+    const ears = g.open < 1;
+    return {
+      left: (-g.xl + (ears ? g.earL : 0)) * this.fit,
+      right: (g.xr + (ears ? g.earR : 0)) * this.fit,
+      height: g.h * this.fit,
+    };
+  }
+
+  /**
+   * How much of the menu bar the settled lip covers. The open island hangs below the menu bar
+   * from a neck as wide as the camera housing, so only the neck and its curve are in the way.
+   */
+  get barReach(): { left: number; right: number } {
+    const g = this.frameOf(this.logical, this.scratchReach).geo;
+    if (g.open < 1 || !this.contour.length) return this.reach;
+    const half = (this.neckHalf + CONTOUR.inW) * this.fit;
+    return { left: half, right: half };
   }
 
   setState(state: NotchState, options: GoOptions = {}) {
@@ -513,11 +542,10 @@ export class NotchController {
     // GlanceHub.earWidth: a chip gets its content width plus padding on both sides. A lone chip
     // still grows the other side a little, so the lip stays balanced around the camera.
     const { extra, earPad, balanceMax } = this.spec;
-    const ear = (own: Activity | null, other: Activity | null) => {
-      if (own) return extra[own] + earPad * 2;
-      if (other) return Math.min(extra[other] + earPad * 2, balanceMax);
-      return 0;
-    };
+    // GlanceChrome.EarBubble: each chip has its own plate beside the camera housing, so a side
+    // with no chip stays empty.
+    void balanceMax;
+    const ear = (own: Activity | null, _other: Activity | null) => (own ? extra[own] + earPad * 2 : 0);
     return { earL: ear(left, right), earR: ear(right, left) };
   }
 
@@ -540,15 +568,15 @@ export class NotchController {
       g.l = spec.open.l;
       g.open = 1;
     } else if (stance === 'peek') {
-      g.xl = -(half + earL) - spec.peek.dw / 2;
-      g.xr = half + earR + spec.peek.dw / 2;
+      g.xl = -half - spec.peek.dw / 2;
+      g.xr = half + spec.peek.dw / 2;
       g.h = restH + spec.peek.dh;
       g.u = spec.peek.u;
       g.l = spec.peek.l;
       g.open = 0;
     } else {
-      g.xl = -(half + earL);
-      g.xr = half + earR;
+      g.xl = -half;
+      g.xr = half;
       g.h = restH;
       g.u = spec.rest.u;
       g.l = spec.rest.l;
@@ -666,6 +694,55 @@ export class NotchController {
     p.flareR.style.transform = place(xr - (PIECE.flare + PIECE.flareOverlap) * fs, 0, fs);
   }
 
+  /** Half the neck: the camera housing as it is drawn (the resting lip without its flares). */
+  private get neckHalf() {
+    return this.spec.housing.w / 2 - this.spec.rest.u;
+  }
+
+  /**
+   * SurfaceRoot.notchContourPath: neck, a soft concave curve into a flat shoulder just under the
+   * menu bar, a long arc down each side, round bottom corners. `s` runs 0 to 1 as the island
+   * opens: at 0 the shoulder is at the top edge and the shape is the plain lip.
+   */
+  private contourPath(left: number, right: number, h: number, lower: number, s: number): string {
+    const neck = this.neckHalf;
+    const drop = (this.spec.housing.h - REST_INSET + CONTOUR.below) * s;
+    const body = Math.max(h - drop, 1);
+    const nL = Math.max(left, -neck);
+    const nR = Math.min(right, neck);
+    const radius = Math.max(Math.min(lower, CONTOUR.radius, body / 2), 0.5);
+    const room = Math.max(Math.min(nL - left, right - nR), 0);
+    const inW = Math.min(CONTOUR.inW, room * 0.3);
+    const inH = Math.min(CONTOUR.inH, drop * 0.4);
+    const outW = Math.min(CONTOUR.outW, room * 0.45) * s;
+    const outH = Math.min(CONTOUR.outH, body / 2) * s;
+    const y = drop;
+    const p = (x: number, yy: number) => `${n(x)} ${n(yy)}`;
+    return (
+      `M${p(nL, 0)}H${n(nR)}V${n(y - inH)}` +
+      `C${p(nR, y - inH * 0.2)} ${p(nR + inW * 0.4, y)} ${p(nR + inW, y)}` +
+      `H${n(right - outW)}` +
+      `C${p(right - outW * 0.38, y)} ${p(right, y + outH * 0.3)} ${p(right, y + outH)}` +
+      `V${n(h - radius)}` +
+      `C${p(right, h - radius * 0.4)} ${p(right - radius * 0.4, h)} ${p(right - radius, h)}` +
+      `H${n(left + radius)}` +
+      `C${p(left + radius * 0.4, h)} ${p(left, h - radius * 0.4)} ${p(left, h - radius)}` +
+      `V${n(y + outH)}` +
+      `C${p(left, y + outH * 0.3)} ${p(left + outW * 0.38, y)} ${p(left + outW, y)}` +
+      `H${n(nL - inW)}` +
+      `C${p(nL - inW * 0.4, y)} ${p(nL, y - inH * 0.2)} ${p(nL, y - inH)}Z`
+    );
+  }
+
+  /** The bubble behind a closed chip is as wide as its ear. */
+  private earSize(ear: HTMLElement | null, width: number) {
+    if (!ear) return;
+    const w = Math.round(width);
+    if (this.lastEar.get(ear) === w) return;
+    this.lastEar.set(ear, w);
+    ear.style.setProperty('--ear-w', `${w}px`);
+  }
+
   private fade(el: HTMLElement | null, value: number) {
     if (!el) return;
     const v = value < 0.004 ? 0 : value > 0.996 ? 1 : Math.round(value * 1000) / 1000;
@@ -692,6 +769,27 @@ export class NotchController {
     const bodyL = xl + u;
     const bodyR = xr - u;
 
+    // Once the lip starts to open, one path takes over from the pieces.
+    const contourOn = this.contour.length > 0 && open > CONTOUR.from;
+    if (contourOn !== this.contourOn) {
+      this.contourOn = contourOn;
+      this.root.toggleAttribute('data-contour-on', contourOn);
+    }
+    const settle = contourOn ? smoothstep(CONTOUR.from, CONTOUR.settled, open) : 0;
+    const drop = (spec.housing.h - REST_INSET + CONTOUR.below) * settle;
+    if (contourOn) {
+      const d = this.contourPath(bodyL, bodyR, h, l, settle);
+      for (const path of this.contour) path.setAttribute('d', d);
+      if (this.contourClosed) {
+        this.contourClosed.style.opacity = String(n(1 - smoothstep(0.04, 0.5, open)));
+      }
+      if (this.contourGloss) this.contourGloss.style.opacity = String(n(smoothstep(0.2, 0.8, open)));
+      if (this.contourGrad) {
+        this.contourGrad.setAttribute('y1', String(n(drop)));
+        this.contourGrad.setAttribute('y2', String(n(drop + 14)));
+      }
+    }
+
     if (this.gloss) {
       this.gloss.style.transform = place(bodyL, 0, (bodyR - bodyL) / PIECE.glossW, 1);
       this.fade(this.gloss, smoothstep(0.2, 0.8, open));
@@ -700,9 +798,9 @@ export class NotchController {
       const pad = PIECE.shadowPad;
       this.shadow.style.transform = place(
         xl - pad,
-        -pad * 0.4,
+        drop - pad * 0.4,
         (xr - xl + pad * 2) / PIECE.shadowW,
-        (h + pad * 1.6) / PIECE.shadowH,
+        (h - drop + pad * 1.6) / PIECE.shadowH,
       );
       this.fade(this.shadow, smoothstep(0.1, 0.7, open));
     }
@@ -735,6 +833,8 @@ export class NotchController {
     const restH = spec.housing.h - REST_INSET;
     if (this.earLeft) this.earLeft.style.transform = place(-half - geo.earL / 2, restH / 2);
     if (this.earRight) this.earRight.style.transform = place(half + geo.earR / 2, restH / 2);
+    this.earSize(this.earLeft, geo.earL);
+    this.earSize(this.earRight, geo.earR);
     for (let i = 0; i < ACTIVITIES.length; i++) {
       this.fade(this.chipsLeft[i], left[i]);
       this.fade(this.chipsRight[i], right[i]);

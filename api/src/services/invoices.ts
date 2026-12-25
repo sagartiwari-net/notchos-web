@@ -86,7 +86,6 @@ export async function createInvoice(
 ): Promise<CreatedInvoice> {
   const number = await nextInvoiceNumber(q, now);
   const dir = join(mailDir, 'invoices');
-  mkdirSync(dir, { recursive: true });
   const pdfPath = join(dir, `${number}.pdf`);
 
   const lines = [
@@ -101,7 +100,6 @@ export async function createInvoice(
     `Provider: ${input.provider}`,
     'Key and activation instructions are in the purchase email.',
   ];
-  writeFileSync(pdfPath, buildSimplePdf(lines));
 
   const result = await write(
     q,
@@ -125,6 +123,15 @@ export async function createInvoice(
       now,
     ],
   );
+
+  // Only after the INSERT: the unique number is ours now, so this cannot overwrite the
+  // invoice of a buyer who paid at the same moment. A full disk must not cost the key.
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(pdfPath, buildSimplePdf(lines));
+  } catch {
+    // The row has every figure; the email goes out without the PDF.
+  }
 
   return { id: result.insertId, number, pdfPath };
 }

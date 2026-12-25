@@ -9,6 +9,7 @@ import {
   isApiError,
   updateSettings,
   type MailMode,
+  type PayPalMode,
   type Settings,
   type SettingsUpdate,
 } from '@/api'
@@ -44,6 +45,10 @@ interface FormValues {
   'mail.smtp_pass': string
   'mail.mail_from': string
   'mail.support_email': string
+  'paypal.client_id': string
+  /** Write-only. Empty = keep the stored secret. */
+  'paypal.secret': string
+  'paypal.mode': PayPalMode
 }
 
 type FieldName = keyof FormValues
@@ -61,6 +66,7 @@ const TEXT_FIELD_NAMES: FieldName[] = [
   'mail.smtp_user',
   'mail.mail_from',
   'mail.support_email',
+  'paypal.client_id',
 ]
 
 /** A setting that is not set yet (null) is an empty input. */
@@ -82,6 +88,9 @@ function toForm(settings: Settings): FormValues {
     'mail.smtp_pass': '',
     'mail.mail_from': mail.mail_from ?? '',
     'mail.support_email': mail.support_email ?? '',
+    'paypal.client_id': settings.paypal.client_id ?? '',
+    'paypal.secret': '',
+    'paypal.mode': settings.paypal.mode,
   }
 }
 
@@ -154,6 +163,12 @@ function toUpdate(values: FormValues, passWasSet: boolean): SettingsUpdate {
     download_url: textOrNull(values.download_url),
     app_version: textOrNull(values.app_version),
     mail,
+    // Omit the secret to keep the stored one. Only send it when the admin typed a new value.
+    paypal: {
+      client_id: textOrNull(values['paypal.client_id']),
+      mode: values['paypal.mode'],
+      ...(values['paypal.secret'].trim() !== '' ? { secret: values['paypal.secret'].trim() } : {}),
+    },
   }
 }
 
@@ -199,7 +214,9 @@ function SettingsForm({ settings }: { settings: Settings }) {
     TEXT_FIELD_NAMES.some((name) => values[name].trim() !== saved[name]) ||
     values['mail.mode'] !== saved['mail.mode'] ||
     values['mail.smtp_secure'] !== saved['mail.smtp_secure'] ||
-    values['mail.smtp_pass'].trim() !== ''
+    values['mail.smtp_pass'].trim() !== '' ||
+    values['paypal.mode'] !== saved['paypal.mode'] ||
+    values['paypal.secret'].trim() !== ''
   const problems = shapeProblems(values)
   const serverFields = isApiError(save.error) ? save.error.fields : {}
   const errorFor = (name: FieldName) => (attempted ? problems[name] : undefined) ?? serverFields[name]
@@ -208,6 +225,8 @@ function SettingsForm({ settings }: { settings: Settings }) {
     'mail.mode',
     'mail.smtp_secure',
     'mail.smtp_pass',
+    'paypal.secret',
+    'paypal.mode',
   ]
   const serverErrorOnField = allFieldNames.some((name) => serverFields[name] !== undefined)
 
@@ -615,9 +634,93 @@ function SettingsForm({ settings }: { settings: Settings }) {
           <CardTitle>
             <h2>PayPal</h2>
           </CardTitle>
+          <CardDescription>
+            Turns on the Buy buttons on the site. In developer.paypal.com open Apps &amp; Credentials, create a REST
+            app, and paste its Client ID and Secret here. Start with Sandbox, make a test purchase, then switch to
+            Live with the live app's Client ID and Secret.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <FieldGroup>
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldTitle>Checkout</FieldTitle>
+                <FieldDescription>
+                  {settings.paypal.source === 'settings'
+                    ? 'Using the Client ID and Secret saved on this page.'
+                    : settings.paypal.source === 'env'
+                      ? "Using PAYPAL_CLIENT_ID and PAYPAL_SECRET from the server's env file. Saving credentials here takes over."
+                      : 'Off. The site shows "Checkout opens soon" and the free trial stays available.'}
+                </FieldDescription>
+              </FieldContent>
+              <span className={settings.paypal.ready ? 'font-medium' : 'text-muted-foreground'} data-testid="paypal-status">
+                {settings.paypal.ready ? (settings.paypal.mode === 'live' ? 'On · live' : 'On · sandbox (test money)') : 'Not connected'}
+              </span>
+            </Field>
+            <SettingRow
+              id="settings-paypal-mode"
+              label="Mode"
+              description="Sandbox takes test money only. Live charges real buyers."
+              error={errorFor('paypal.mode')}
+            >
+              <Select
+                value={values['paypal.mode']}
+                onValueChange={(value) => {
+                  if (value === 'sandbox' || value === 'live') {
+                    set('paypal.mode')(value)
+                  }
+                }}
+              >
+                <SelectTrigger id="settings-paypal-mode" className="w-44 shrink-0" aria-invalid={errorFor('paypal.mode') !== undefined}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="sandbox">Sandbox (test)</SelectItem>
+                    <SelectItem value="live">Live</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </SettingRow>
+            <SettingRow
+              id="settings-paypal-client-id"
+              label="Client ID"
+              description="Empty turns checkout from this page off and removes the stored Secret."
+              error={errorFor('paypal.client_id')}
+            >
+              <Input
+                id="settings-paypal-client-id"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Not set"
+                className="w-96 max-w-full"
+                value={values['paypal.client_id']}
+                onChange={(event) => set('paypal.client_id')(event.target.value)}
+                aria-invalid={errorFor('paypal.client_id') !== undefined}
+              />
+            </SettingRow>
+            <SettingRow
+              id="settings-paypal-secret"
+              label="Secret"
+              description={
+                settings.paypal.secret_set
+                  ? 'A Secret is stored (encrypted). Leave blank to keep it, or paste a new one.'
+                  : 'Stored encrypted and never shown again.'
+              }
+              error={errorFor('paypal.secret')}
+            >
+              <Input
+                id="settings-paypal-secret"
+                type="password"
+                autoComplete="new-password"
+                spellCheck={false}
+                placeholder={settings.paypal.secret_set ? 'Stored — leave blank to keep' : 'PayPal app Secret'}
+                className="w-96 max-w-full"
+                value={values['paypal.secret']}
+                onChange={(event) => set('paypal.secret')(event.target.value)}
+                aria-invalid={errorFor('paypal.secret') !== undefined}
+              />
+            </SettingRow>
             <Field orientation="horizontal">
               <FieldContent>
                 <FieldTitle>Monthly plan id</FieldTitle>
