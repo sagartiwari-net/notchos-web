@@ -143,7 +143,7 @@ export const MODE_SPECS: Record<Mode, ModeSpec> = {
     balanceMax: 40,
     faces: {
       home: 290,
-      tray: 310,
+      tray: 338,
       tools: 320,
       android: 320,
       translate: 320,
