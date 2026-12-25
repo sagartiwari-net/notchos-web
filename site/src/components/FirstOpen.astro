@@ -1,0 +1,37 @@
+---
+/**
+ * What macOS shows the first time a downloaded NotchOS is opened, and how to get past it.
+ * The build is not notarized yet, so Gatekeeper blocks the first launch. The system dialog only
+ * offers Done and Move to Bin; the way through is in System Settings. Remove this block once
+ * the DMG is signed with a Developer ID and notarized (Lumen: make release).
+ * The download button lights this up when a download starts (lib/gate-motion.ts).
+ */
+---
+
+<aside class="firstopen" data-first-open data-gate-enter aria-labelledby="firstopen-title">
+  <div class="firstopen__dialog" aria-hidden="true">
+    <span class="firstopen__warn">!</span>
+    <b>“NotchOS.app” Not Opened</b>
+    <span>Apple could not verify “NotchOS.app” is free of malware…</span>
+    <span class="firstopen__buttons">
+      <i class="is-pick">Done</i>
+      <i>Move to Bin</i>
+    </span>
+  </div>
+  <div class="firstopen__text">
+    <h2 class="firstopen__title" id="firstopen-title">The first time you open it, macOS will stop you</h2>
+    <p class="firstopen__lead">
+      You will see the message on the left. That is expected for now, and you only do this once:
+    </p>
+    <ol class="firstopen__steps">
+      <li>Click <strong>Done</strong>. Do not click Move to Bin.</li>
+      <li>
+        Open <strong>System Settings → Privacy &amp; Security</strong> and scroll to the bottom.
+      </li>
+      <li>
+        Next to “NotchOS.app was blocked”, click <strong>Open Anyway</strong> and enter your Mac password.
+      </li>
+      <li>Open NotchOS again and choose <strong>Open Anyway</strong>. After that it opens normally.</li>
+    </ol>
+  </div>
+</aside>

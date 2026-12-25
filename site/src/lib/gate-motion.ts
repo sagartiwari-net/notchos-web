@@ -402,6 +402,8 @@ export function bindDownloadClicks(root: ParentNode = document) {
         event.preventDefault();
         event.stopPropagation();
         const filename = link.getAttribute('download') || 'NotchOS.dmg';
+        // The download has started: point at what macOS will ask on first open.
+        document.querySelector<HTMLElement>('[data-first-open]')?.classList.add('is-now');
         void startInPageDownload({ url: link.href, filename, button: link });
       },
       true,

@@ -1,6 +1,7 @@
 ---
 import Simple from '../layouts/Simple.astro';
 import { APP_VERSION, DMG_FILENAME, DMG_PATH } from '../lib/download';
+import FirstOpen from '../components/FirstOpen.astro';
 ---
 
 <Simple title="Download NotchOS" description="Download NotchOS for Apple silicon Macs running macOS 26 or later.">
@@ -81,7 +82,8 @@ import { APP_VERSION, DMG_FILENAME, DMG_PATH } from '../lib/download';
         <li>
           <span class="gate__step-num">2</span>
           <span>
-            On macOS Sequoia+, if Gatekeeper blocks: System Settings → Privacy &amp; Security → Open Anyway.
+            Open NotchOS. macOS blocks the first open: click <strong>Done</strong>, then allow it in System
+            Settings → Privacy &amp; Security → <strong>Open Anyway</strong>. The steps are shown below.
           </span>
         </li>
         <li>
@@ -89,6 +91,8 @@ import { APP_VERSION, DMG_FILENAME, DMG_PATH } from '../lib/download';
           <span>Launch NotchOS. Start the 7-day trial, or Activate with email + key after purchase.</span>
         </li>
       </ol>
+
+      <FirstOpen />
 
       <div class="gate__foot" data-gate-enter>
         <p class="gate__note">Requires Apple silicon and macOS 26 or later.</p>
